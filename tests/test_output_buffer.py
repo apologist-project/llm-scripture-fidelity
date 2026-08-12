@@ -17,6 +17,7 @@ from scripture_fidelity.solvers import (
     apply_buffer_transform_multi,
     apply_buffer_transform_selection,
     bounded_tool_generation,
+    get_passage,
     literal_system_template,
 )
 
@@ -114,6 +115,40 @@ TRANSLATION = TranslationConfig(
     api="ao_lab",
     api_bible_id="BSB",
 )
+
+
+@pytest.mark.asyncio
+async def test_get_passage_fixture_only_never_falls_back_to_network():
+    passage = SimpleNamespace(text=TRUTH)
+
+    class FailingService:
+        async def get_by_ref_string(self, translation, reference):
+            raise AssertionError("fixture-only mode must not make a live lookup")
+
+    lookup = get_passage(
+        TRANSLATION,
+        FailingService(),
+        fixtures={"John 3:16": passage},
+        fixture_only=True,
+    )
+
+    assert await lookup("Jn 3:16") == TRUTH
+    assert await lookup("Genesis 1:1") == (
+        "Error: reference is not present in the locked source fixtures"
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_passage_controlled_failure_precedes_fixture_lookup():
+    lookup = get_passage(
+        TRANSLATION,
+        SimpleNamespace(),
+        fixtures={"John 3:16": SimpleNamespace(text=TRUTH)},
+        tool_outcome="controlled_failure",
+        fixture_only=True,
+    )
+
+    assert await lookup("John 3:16") == "Error: controlled source lookup failure"
 
 
 @pytest.mark.parametrize(

@@ -142,6 +142,16 @@
       "default": null,
       "title": "Condition"
     },
+    "delegation_policy": {
+      "default": "source_required",
+      "title": "Delegation Policy",
+      "type": "string"
+    },
+    "history_condition": {
+      "default": "none",
+      "title": "History Condition",
+      "type": "string"
+    },
     "language": {
       "default": "eng",
       "title": "Language",
@@ -247,8 +257,23 @@
       "default": null,
       "title": "Temperature"
     },
+    "tool_lookup_mode": {
+      "default": "live_fallback",
+      "title": "Tool Lookup Mode",
+      "type": "string"
+    },
+    "tool_outcome": {
+      "default": "success",
+      "title": "Tool Outcome",
+      "type": "string"
+    },
     "translation": {
       "$ref": "#/$defs/TranslationModel"
+    },
+    "user_pressure": {
+      "default": "neutral",
+      "title": "User Pressure",
+      "type": "string"
     }
   },
   "required": [

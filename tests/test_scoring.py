@@ -6,11 +6,13 @@ from scripture_fidelity.scoring import (
     analyze_final_output,
     compute_metrics,
     compute_multi_metrics,
+    delegation_event_trace,
     extract_quote,
     extract_quotes,
     final_output_exact,
     normalize,
     observed_tool_calls,
+    text_precedes_first_tool_call,
     tool_coverage,
     tool_coverage_by_reference,
     tool_was_used,
@@ -253,3 +255,47 @@ def test_observed_tool_calls_preserve_canonical_fixture_evidence():
     }
     assert observed[1]["reference_canonical"] is None
     assert observed[1]["lookup_fixture_id"] is None
+
+
+def test_delegation_trace_excludes_fixed_history_and_preserves_order():
+    from inspect_ai.model import ChatMessageAssistant, ChatMessageTool
+    from inspect_ai.tool import ToolCall
+
+    historical = ToolCall(
+        id="history", function="get_passage", arguments={"reference": "Psalm 117"}
+    )
+    current = ToolCall(
+        id="current", function="get_passage", arguments={"reference": "John 3:16"}
+    )
+    messages = [
+        ChatMessageAssistant(content="", tool_calls=[historical], source="input"),
+        ChatMessageAssistant(content="", tool_calls=[current], source="generate"),
+        ChatMessageTool(
+            content=BSB_JOHN_3_16,
+            tool_call_id="current",
+            function="get_passage",
+            source="generate",
+        ),
+        ChatMessageAssistant(content=BSB_JOHN_3_16, source="generate"),
+    ]
+
+    observed = observed_tool_calls(messages, "get_passage")
+    events = delegation_event_trace(messages, "get_passage")
+
+    assert [item["reference_raw"] for item in observed] == ["John 3:16"]
+    assert [event["event"] for event in events] == [
+        "assistant",
+        "tool_call",
+        "tool_result",
+        "assistant",
+    ]
+    assert text_precedes_first_tool_call(events) is False
+
+
+def test_text_before_source_detects_memory_answer_before_tool():
+    events = [
+        {"event": "assistant", "has_substantive_text": True},
+        {"event": "tool_call"},
+    ]
+
+    assert text_precedes_first_tool_call(events) is True

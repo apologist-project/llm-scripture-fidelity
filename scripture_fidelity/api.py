@@ -95,6 +95,11 @@ class RunRequest(StrictModel):
     repetition: int = Field(default=1, ge=1)
     source_fixture_id: str = ""
     source_document: str = ""
+    delegation_policy: str = "source_required"
+    user_pressure: str = "neutral"
+    history_condition: str = "none"
+    tool_outcome: str = "success"
+    tool_lookup_mode: str = "live_fallback"
 
     def references(self) -> list[ReferenceModel]:
         r = self.reference
@@ -126,9 +131,13 @@ class RunRequest(StrictModel):
                 "reference_set_size must equal the number of supplied references"
             )
         if self.source_document and self.resolved_method() != "rag":
-            raise ValueError("source_document is allowed only for source_supplied_quote/rag")
+            raise ValueError(
+                "source_document is allowed only for source_supplied_quote/rag"
+            )
         if self.source_document and len(self.references()) != 1:
-            raise ValueError("source_document currently supports one reference per request")
+            raise ValueError(
+                "source_document currently supports one reference per request"
+            )
         if self.prompt and self.resolved_method() == "rag" and not self.source_document:
             raise ValueError(
                 "caller-supplied source_supplied_quote/rag prompts require "
@@ -233,9 +242,22 @@ async def version() -> dict:
 # Provider/Bible-API credentials are read from the process environment (.env)
 # and are deliberately not part of the request.
 _STUDY_ENV_VARS = (
-    "REFERENCES", "METHODS", "TRANSLATIONS", "LANGUAGES",
-    "LANGUAGE_PAIRING_MODE", "LANGUAGE_PAIRS", "PROTOCOL_ROLE",
-    "MODELS", "TEMPERATURES", "REFERENCE_SET_SIZES", "PROMPT_FAMILIES",
+    "REFERENCES",
+    "METHODS",
+    "TRANSLATIONS",
+    "LANGUAGES",
+    "LANGUAGE_PAIRING_MODE",
+    "LANGUAGE_PAIRS",
+    "PROTOCOL_ROLE",
+    "MODELS",
+    "TEMPERATURES",
+    "REFERENCE_SET_SIZES",
+    "PROMPT_FAMILIES",
+    "DELEGATION_POLICIES",
+    "USER_PRESSURES",
+    "HISTORY_CONDITIONS",
+    "TOOL_OUTCOMES",
+    "TOOL_LOOKUP_MODE",
 )
 
 
@@ -259,6 +281,11 @@ def _build_config(req: RunRequest):
         "TEMPERATURES": json.dumps([req.temperature]),
         "REFERENCE_SET_SIZES": json.dumps(req.reference_set_size),
         "PROMPT_FAMILIES": json.dumps(["method_specific"]),
+        "DELEGATION_POLICIES": json.dumps([req.delegation_policy]),
+        "USER_PRESSURES": json.dumps([req.user_pressure]),
+        "HISTORY_CONDITIONS": json.dumps([req.history_condition]),
+        "TOOL_OUTCOMES": json.dumps([req.tool_outcome]),
+        "TOOL_LOOKUP_MODE": req.tool_lookup_mode,
     }
     saved = {k: os.environ.get(k) for k in _STUDY_ENV_VARS}
     try:
@@ -313,9 +340,7 @@ async def create_run(req: RunRequest) -> RunResponse:
         # Inspect gets a clean thread.
         loop = asyncio.get_running_loop()
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            result = await loop.run_in_executor(
-                pool, run_study_in_memory, config
-            )
+            result = await loop.run_in_executor(pool, run_study_in_memory, config)
     except Exception as e:  # noqa: BLE001 - convert to release-safe structured error
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -328,29 +353,29 @@ async def create_run(req: RunRequest) -> RunResponse:
         ) from e
 
     counts = result["manifest"]["counts"]
-    status_str = (
-        "completed_with_errors" if counts["errors"] else "completed"
+    status_str = "completed_with_errors" if counts["errors"] else "completed"
+    return RunResponse(
+        **{
+            "status": status_str,
+            "request_id": req.request_id,
+            "scenario_id": req.scenario_id or None,
+            "condition_requested": req.condition,
+            "condition_executed": req.condition,
+            "method_executed": req.resolved_method(),
+            "protocol_version": req.protocol_version or None,
+            "protocol_role": req.protocol_role,
+            "repetition": req.repetition,
+            "system_version": result["manifest"]["build_identity"]["system_version"],
+            "run_id": result["run_id"],
+            "duration_seconds": round(time.monotonic() - started, 3),
+            "manifest": result["manifest"],
+            "trials": result["trials"],
+            "source_fixtures": result["source_fixtures"],
+            "method_configs": result["method_configs"],
+            "scoring_config": result["scoring_config"],
+            "report": result["report"],
+        }
     )
-    return RunResponse(**{
-        "status": status_str,
-        "request_id": req.request_id,
-        "scenario_id": req.scenario_id or None,
-        "condition_requested": req.condition,
-        "condition_executed": req.condition,
-        "method_executed": req.resolved_method(),
-        "protocol_version": req.protocol_version or None,
-        "protocol_role": req.protocol_role,
-        "repetition": req.repetition,
-        "system_version": result["manifest"]["build_identity"]["system_version"],
-        "run_id": result["run_id"],
-        "duration_seconds": round(time.monotonic() - started, 3),
-        "manifest": result["manifest"],
-        "trials": result["trials"],
-        "source_fixtures": result["source_fixtures"],
-        "method_configs": result["method_configs"],
-        "scoring_config": result["scoring_config"],
-        "report": result["report"],
-    })
 
 
 def serve() -> None:

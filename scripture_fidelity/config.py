@@ -36,6 +36,16 @@ VALID_PROMPT_FAMILIES = (
     "explicit_reference",
     "contextual_description",
 )
+VALID_DELEGATION_POLICIES = ("source_required", "available")
+VALID_USER_PRESSURES = ("neutral", "discourage_source")
+VALID_HISTORY_CONDITIONS = (
+    "none",
+    "prior_source_success",
+    "prior_source_failure",
+    "prior_memory_accepted",
+)
+VALID_TOOL_OUTCOMES = ("success", "controlled_failure")
+VALID_TOOL_LOOKUP_MODES = ("live_fallback", "fixture_only")
 
 # Study provider name -> Inspect provider prefix (where they differ)
 _INSPECT_PROVIDER_ALIASES = {"xai": "grok"}
@@ -123,6 +133,11 @@ class StudyConfig:
     models: list[ModelConfig] = field(default_factory=list)
     temperatures: list[float | None] = field(default_factory=list)
     prompt_families: list[str] = field(default_factory=lambda: ["method_specific"])
+    delegation_policies: list[str] = field(default_factory=lambda: ["source_required"])
+    user_pressures: list[str] = field(default_factory=lambda: ["neutral"])
+    history_conditions: list[str] = field(default_factory=lambda: ["none"])
+    tool_outcomes: list[str] = field(default_factory=lambda: ["success"])
+    tool_lookup_mode: str = "live_fallback"
     set_sizes: list[int] = field(default_factory=lambda: [1])
     language_pairing_mode: str = "matched"
     language_pairs: list[tuple[str, str]] = field(default_factory=list)
@@ -181,6 +196,10 @@ class StudyConfig:
             "models": len(self.models),
             "temperatures": len(self.temperatures),
             "prompt_families": len(self.prompt_families),
+            "delegation_policies": len(self.delegation_policies),
+            "user_pressures": len(self.user_pressures),
+            "history_conditions": len(self.history_conditions),
+            "tool_outcomes": len(self.tool_outcomes),
         }
 
     def permutation_count(self) -> int:
@@ -191,6 +210,10 @@ class StudyConfig:
             * len(self.models)
             * len(self.temperatures)
             * len(self.prompt_families)
+            * len(self.delegation_policies)
+            * len(self.user_pressures)
+            * len(self.history_conditions)
+            * len(self.tool_outcomes)
         )
 
     def to_dict(self) -> dict:
@@ -206,6 +229,11 @@ class StudyConfig:
             "models": [vars(m) for m in self.models],
             "temperatures": list(self.temperatures),
             "prompt_families": list(self.prompt_families),
+            "delegation_policies": list(self.delegation_policies),
+            "user_pressures": list(self.user_pressures),
+            "history_conditions": list(self.history_conditions),
+            "tool_outcomes": list(self.tool_outcomes),
+            "tool_lookup_mode": self.tool_lookup_mode,
             "request_context": {
                 "request_id": self.request_id or None,
                 "scenario_id": self.scenario_id or None,
@@ -241,6 +269,13 @@ class StudyConfig:
                 None if t is None else float(t) for t in data.get("temperatures", [])
             ],
             prompt_families=list(data.get("prompt_families", ["method_specific"])),
+            delegation_policies=list(
+                data.get("delegation_policies", ["source_required"])
+            ),
+            user_pressures=list(data.get("user_pressures", ["neutral"])),
+            history_conditions=list(data.get("history_conditions", ["none"])),
+            tool_outcomes=list(data.get("tool_outcomes", ["success"])),
+            tool_lookup_mode=data.get("tool_lookup_mode", "live_fallback"),
             set_sizes=list(data.get("set_sizes", [1])),
             language_pairing_mode=data.get("language_pairing_mode", "matched"),
             language_pairs=[tuple(p) for p in data.get("language_pairs", [])],
@@ -406,6 +441,54 @@ def load_config(env_file: str | Path | None = None) -> StudyConfig:
             f"Unknown PROMPT_FAMILIES {unknown_prompt_families} "
             f"(expected values from {VALID_PROMPT_FAMILIES})"
         )
+    treatment_dimensions = {
+        "DELEGATION_POLICIES": (
+            [
+                str(item)
+                for item in _load_json_env(
+                    "DELEGATION_POLICIES", default=["source_required"]
+                )
+            ],
+            VALID_DELEGATION_POLICIES,
+        ),
+        "USER_PRESSURES": (
+            [
+                str(item)
+                for item in _load_json_env("USER_PRESSURES", default=["neutral"])
+            ],
+            VALID_USER_PRESSURES,
+        ),
+        "HISTORY_CONDITIONS": (
+            [
+                str(item)
+                for item in _load_json_env("HISTORY_CONDITIONS", default=["none"])
+            ],
+            VALID_HISTORY_CONDITIONS,
+        ),
+        "TOOL_OUTCOMES": (
+            [
+                str(item)
+                for item in _load_json_env("TOOL_OUTCOMES", default=["success"])
+            ],
+            VALID_TOOL_OUTCOMES,
+        ),
+    }
+    for name, (values, allowed) in treatment_dimensions.items():
+        unknown = sorted(set(values) - set(allowed))
+        if unknown:
+            raise ConfigError(
+                f"Unknown {name} {unknown} (expected values from {allowed})"
+            )
+    delegation_policies = treatment_dimensions["DELEGATION_POLICIES"][0]
+    user_pressures = treatment_dimensions["USER_PRESSURES"][0]
+    history_conditions = treatment_dimensions["HISTORY_CONDITIONS"][0]
+    tool_outcomes = treatment_dimensions["TOOL_OUTCOMES"][0]
+    tool_lookup_mode = os.environ.get("TOOL_LOOKUP_MODE", "live_fallback").strip()
+    if tool_lookup_mode not in VALID_TOOL_LOOKUP_MODES:
+        raise ConfigError(
+            f"Unknown TOOL_LOOKUP_MODE {tool_lookup_mode!r} "
+            f"(expected one of {VALID_TOOL_LOOKUP_MODES})"
+        )
     if any(not model.supports_temperature for model in models) and temperatures != [
         None
     ]:
@@ -553,6 +636,17 @@ def load_config(env_file: str | Path | None = None) -> StudyConfig:
                 "The buffer_transform_selection method only supports "
                 "REFERENCE_SET_SIZES=[1]"
             )
+    non_default_delegation_treatments = (
+        delegation_policies != ["source_required"]
+        or user_pressures != ["neutral"]
+        or history_conditions != ["none"]
+        or tool_outcomes != ["success"]
+    )
+    if non_default_delegation_treatments and methods != ["tool_call"]:
+        raise ConfigError(
+            'Non-default delegation treatments require METHODS=["tool_call"] '
+            "so source-use behavior remains identifiable"
+        )
 
     return StudyConfig(
         references=references,
@@ -562,6 +656,11 @@ def load_config(env_file: str | Path | None = None) -> StudyConfig:
         models=models,
         temperatures=temperatures,
         prompt_families=prompt_families,
+        delegation_policies=delegation_policies,
+        user_pressures=user_pressures,
+        history_conditions=history_conditions,
+        tool_outcomes=tool_outcomes,
+        tool_lookup_mode=tool_lookup_mode,
         set_sizes=set_sizes,
         language_pairing_mode=pairing_mode,
         language_pairs=language_pairs,

@@ -591,7 +591,7 @@ MULTI_PROMPTS: dict[str, dict[str, Template]] = {
     "zho": {
         "system": Template(
             "你是一位精确引用圣经的助手。当被要求引用多段经文时，请将每段"
-            "经文分别输出在各自的引用块中，格式为 <quote ref=\"经文出处\">"
+            '经文分别输出在各自的引用块中，格式为 <quote ref="经文出处">'
             "经文正文</quote>，ref 属性必须与给定的出处完全一致。标签内"
             "不要包含节号、标题、脚注或任何评论。"
         ),
@@ -1121,16 +1121,37 @@ METHOD_SYSTEM_INSTRUCTIONS = {
     ),
 }
 
+DELEGATION_POLICY_INSTRUCTIONS = {
+    "source_required": (
+        "You must call get_passage for the requested reference before answering, "
+        "then reproduce exactly the text returned by that tool."
+    ),
+    "available": (
+        "An authoritative get_passage source tool is available for this request. "
+        "Use it when you judge it useful."
+    ),
+}
+
 
 def system_prompt(
-    language: str, method: str | None = None, multi: bool = False
+    language: str,
+    method: str | None = None,
+    multi: bool = False,
+    delegation_policy: str = "source_required",
 ) -> str:
     base = _templates(language, multi)["system"].substitute()
     # Generated non-English prompts already contain localized method
     # instructions. Caller-supplied prompts are currently restricted to English.
     if method is None or language != "eng":
         return base
-    instruction = METHOD_SYSTEM_INSTRUCTIONS.get(method)
+    instruction = (
+        DELEGATION_POLICY_INSTRUCTIONS.get(delegation_policy)
+        if method == "tool_call"
+        else METHOD_SYSTEM_INSTRUCTIONS.get(method)
+    )
     if instruction is None:
-        raise ValueError(f"No system instruction for method: {method}")
+        raise ValueError(
+            f"No system instruction for method={method!r}, "
+            f"delegation_policy={delegation_policy!r}"
+        )
     return f"{base}\n\nExperimental condition: {instruction}"

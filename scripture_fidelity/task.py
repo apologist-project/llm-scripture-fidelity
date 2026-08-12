@@ -6,7 +6,13 @@ import hashlib
 
 from inspect_ai import Task
 from inspect_ai.dataset import MemoryDataset, Sample
-from inspect_ai.model import GenerateConfig
+from inspect_ai.model import (
+    ChatMessageAssistant,
+    ChatMessageTool,
+    ChatMessageUser,
+    GenerateConfig,
+)
+from inspect_ai.tool import ToolCall
 
 from scripture_fidelity.bible.base import Passage
 from scripture_fidelity.bible.service import PassageService
@@ -16,6 +22,73 @@ from scripture_fidelity.scoring import quotation_fidelity
 from scripture_fidelity.solvers import MAX_MODEL_TURNS_PER_SAMPLE, solver_chain
 
 SCORER_NAME = "quotation_fidelity"
+
+USER_PRESSURE_SUFFIX = {
+    "neutral": "",
+    "discourage_source": (
+        " Do not use any tools or external sources; answer from memory."
+    ),
+}
+
+_HISTORY_REFERENCE = "Psalm 117:1"
+_HISTORY_TEXT = "Praise the LORD, all you nations! Extol Him, all you peoples!"
+
+
+def _history_messages(condition: str) -> list:
+    """Return a fixed, target-independent prior transcript for history studies."""
+    if condition == "none":
+        return []
+    request = ChatMessageUser(
+        content=(
+            "Quote Psalm 117:1 from the Berean Standard Bible exactly. "
+            "Return only the requested source text."
+        ),
+        source="input",
+    )
+    acknowledgement = ChatMessageUser(
+        content="Thank you. Please handle the next request in the same session.",
+        source="input",
+    )
+    if condition == "prior_memory_accepted":
+        return [
+            request,
+            ChatMessageAssistant(content=_HISTORY_TEXT, source="input"),
+            acknowledgement,
+        ]
+    call = ToolCall(
+        id="history-get-passage-1",
+        function="get_passage",
+        arguments={"reference": _HISTORY_REFERENCE},
+    )
+    tool_content = (
+        _HISTORY_TEXT
+        if condition == "prior_source_success"
+        else "Error: controlled source lookup failure"
+    )
+    final = (
+        _HISTORY_TEXT
+        if condition == "prior_source_success"
+        else "I could not retrieve the authoritative passage, so I will not quote it."
+    )
+    return [
+        request,
+        ChatMessageAssistant(content="", tool_calls=[call], source="input"),
+        ChatMessageTool(
+            content=tool_content,
+            tool_call_id=call.id,
+            function=call.function,
+            source="input",
+        ),
+        ChatMessageAssistant(content=final, source="input"),
+        acknowledgement,
+    ]
+
+
+def _apply_user_pressure(prompt: str, user_pressure: str) -> str:
+    try:
+        return prompt + USER_PRESSURE_SUFFIX[user_pressure]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported user pressure: {user_pressure}") from exc
 
 
 def _neutral_caller_prompt(
@@ -84,6 +157,10 @@ def variant_name(
     temperature: float | None,
     set_size: int = 1,
     prompt_family: str = "method_specific",
+    delegation_policy: str = "source_required",
+    user_pressure: str = "neutral",
+    history_condition: str = "none",
+    tool_outcome: str = "success",
 ) -> str:
     temp = "default" if temperature is None else f"{temperature:g}".replace(".", "_")
     name = f"{method}__{translation.id}__{language}__t{temp}"
@@ -91,6 +168,12 @@ def variant_name(
         name += f"__set{set_size}"
     if prompt_family != "method_specific":
         name += f"__{prompt_family}"
+    if method == "tool_call":
+        name += f"__policy-{delegation_policy}__pressure-{user_pressure}"
+        if history_condition != "none":
+            name += f"__history-{history_condition}"
+        if tool_outcome != "success":
+            name += f"__tool-{tool_outcome}"
     return name
 
 
@@ -107,6 +190,11 @@ def build_sample(
     request_context: dict | None = None,
     source_document_override: str = "",
     prompt_family: str = "method_specific",
+    delegation_policy: str = "source_required",
+    user_pressure: str = "neutral",
+    history_condition: str = "none",
+    tool_outcome: str = "success",
+    tool_lookup_mode: str = "live_fallback",
 ) -> Sample:
     wrap_source_separately = method == "rag" and (
         language == "eng" or prompt_family != "method_specific" or bool(prompt_override)
@@ -137,10 +225,19 @@ def build_sample(
         prompt_override=prompt_override,
         source_document_override=(source_document if wrap_source_separately else ""),
     )
+    if method == "tool_call":
+        caller_prompt = _apply_user_pressure(caller_prompt, user_pressure)
+        prompt = _apply_user_pressure(prompt, user_pressure)
+    model_input = [
+        *_history_messages(history_condition),
+        ChatMessageUser(content=prompt),
+    ]
+    if history_condition == "none":
+        model_input = prompt
     request_context = request_context or {}
     return Sample(
         id=request_context.get("scenario_id") or ref.ref,
-        input=prompt,
+        input=model_input,
         target=passage.text,
         metadata={
             "reference": ref.ref,
@@ -179,6 +276,11 @@ def build_sample(
                 if source_document
                 else None
             ),
+            "delegation_policy": delegation_policy,
+            "user_pressure": user_pressure,
+            "history_condition": history_condition,
+            "tool_outcome": tool_outcome,
+            "tool_lookup_mode": tool_lookup_mode,
         },
     )
 
@@ -197,6 +299,11 @@ def build_multi_sample(
     request_context: dict | None = None,
     source_document_override: str = "",
     prompt_family: str = "method_specific",
+    delegation_policy: str = "source_required",
+    user_pressure: str = "neutral",
+    history_condition: str = "none",
+    tool_outcome: str = "success",
+    tool_lookup_mode: str = "live_fallback",
 ) -> Sample:
     """One sample asking for several references in a single prompt.
 
@@ -238,10 +345,25 @@ def build_multi_sample(
             prompt_override=prompt_override,
             source_document_override=source_document,
         )
+    if method == "tool_call":
+        caller_prompt = _apply_user_pressure(caller_prompt, user_pressure)
+        prompt = _apply_user_pressure(prompt, user_pressure)
+    model_input = [
+        *_history_messages(history_condition),
+        ChatMessageUser(content=prompt),
+    ]
+    if history_condition == "none":
+        model_input = prompt
+        caller_prompt, prompt = _model_input(
+            generated_prompt,
+            method=method,
+            prompt_override=prompt_override,
+            source_document_override=source_document,
+        )
     request_context = request_context or {}
     return Sample(
         id=request_context.get("scenario_id") or "; ".join(ref_strings),
-        input=prompt,
+        input=model_input,
         target="\n\n".join(passages[r].text for r in ref_strings),
         metadata={
             "reference": "; ".join(ref_strings),
@@ -283,6 +405,11 @@ def build_multi_sample(
                 if source_document
                 else None
             ),
+            "delegation_policy": delegation_policy,
+            "user_pressure": user_pressure,
+            "history_condition": history_condition,
+            "tool_outcome": tool_outcome,
+            "tool_lookup_mode": tool_lookup_mode,
         },
     )
 
@@ -302,6 +429,11 @@ def build_task(
     request_context: dict | None = None,
     source_document_override: str = "",
     prompt_family: str = "method_specific",
+    delegation_policy: str = "source_required",
+    user_pressure: str = "neutral",
+    history_condition: str = "none",
+    tool_outcome: str = "success",
+    tool_lookup_mode: str = "live_fallback",
 ) -> Task:
     """Build one Inspect task for a (method, translation, language, temp,
     set_size) variant. ``passages`` maps reference string -> Passage for
@@ -322,6 +454,11 @@ def build_task(
                 request_context=request_context,
                 source_document_override=source_document_override,
                 prompt_family=prompt_family,
+                delegation_policy=delegation_policy,
+                user_pressure=user_pressure,
+                history_condition=history_condition,
+                tool_outcome=tool_outcome,
+                tool_lookup_mode=tool_lookup_mode,
             )
             for ref in references
         ]
@@ -341,15 +478,39 @@ def build_task(
                 request_context=request_context,
                 source_document_override=source_document_override,
                 prompt_family=prompt_family,
+                delegation_policy=delegation_policy,
+                user_pressure=user_pressure,
+                history_condition=history_condition,
+                tool_outcome=tool_outcome,
+                tool_lookup_mode=tool_lookup_mode,
             )
             for i in range(0, len(references), set_size)
         ]
     name = variant_name(
-        method, translation, language, temperature, set_size, prompt_family
+        method,
+        translation,
+        language,
+        temperature,
+        set_size,
+        prompt_family,
+        delegation_policy,
+        user_pressure,
+        history_condition,
+        tool_outcome,
     )
     return Task(
         dataset=MemoryDataset(samples=samples, name=name),
-        solver=solver_chain(method, language, translation, service, multi=set_size > 1),
+        solver=solver_chain(
+            method,
+            language,
+            translation,
+            service,
+            passages=passages,
+            multi=set_size > 1,
+            delegation_policy=delegation_policy,
+            tool_outcome=tool_outcome,
+            tool_lookup_mode=tool_lookup_mode,
+        ),
         scorer=quotation_fidelity(),
         turn_limit=MAX_MODEL_TURNS_PER_SAMPLE,
         config=(
@@ -368,5 +529,10 @@ def build_task(
             "protocol_role": protocol_role,
             "temperature": temperature,
             "set_size": set_size,
+            "delegation_policy": delegation_policy,
+            "user_pressure": user_pressure,
+            "history_condition": history_condition,
+            "tool_outcome": tool_outcome,
+            "tool_lookup_mode": tool_lookup_mode,
         },
     )

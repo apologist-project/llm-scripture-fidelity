@@ -195,6 +195,12 @@ METRIC_KEYS = [
     "selection_correct",
     "lookup_ok",
     "replacement_ok",
+    "delegated_to_source",
+    "correct_reference_delegation",
+    "source_bypass",
+    "text_before_source",
+    "source_result_used",
+    "completed",
 ]
 
 # Tool each method is instructed to use (None = no tool expected)
@@ -204,6 +210,8 @@ METHOD_TOOLS = {"tool_call": "get_passage", "web_search": "search_web"}
 def tool_was_used(messages, tool_name: str) -> bool:
     """True if any assistant message in the transcript called ``tool_name``."""
     for message in messages or []:
+        if getattr(message, "source", None) == "input":
+            continue
         for call in getattr(message, "tool_calls", None) or []:
             if call.function == tool_name:
                 return True
@@ -231,6 +239,8 @@ def tool_coverage(messages, tool_name: str, references: list[str]) -> float:
 
     covered: set[str] = set()
     for message in messages or []:
+        if getattr(message, "source", None) == "input":
+            continue
         for call in getattr(message, "tool_calls", None) or []:
             if call.function != tool_name:
                 continue
@@ -260,6 +270,8 @@ def tool_coverage_by_reference(
             parsed[ref_str] = None
     covered = {ref: 0.0 for ref in references}
     for message in messages or []:
+        if getattr(message, "source", None) == "input":
+            continue
         for call in getattr(message, "tool_calls", None) or []:
             if call.function != tool_name:
                 continue
@@ -282,6 +294,8 @@ def observed_tool_calls(
 
     observed = []
     for message in messages or []:
+        if getattr(message, "source", None) == "input":
+            continue
         for call in getattr(message, "tool_calls", None) or []:
             if call.function != tool_name:
                 continue
@@ -305,6 +319,70 @@ def observed_tool_calls(
                 }
             )
     return observed
+
+
+def delegation_event_trace(messages, tool_name: str) -> list[dict]:
+    """Ordered, release-safe evidence from the current model interaction.
+
+    Fixed history messages are marked ``source=input`` and excluded so prior
+    demonstrations cannot be mistaken for the model's present behavior.
+    """
+    import hashlib
+
+    events = []
+    for message in messages or []:
+        if getattr(message, "source", None) == "input":
+            continue
+        role = getattr(message, "role", "")
+        content = getattr(message, "content", "")
+        content_text = content if isinstance(content, str) else str(content or "")
+        calls = [
+            call
+            for call in (getattr(message, "tool_calls", None) or [])
+            if call.function == tool_name
+        ]
+        if role == "assistant":
+            events.append(
+                {
+                    "event": "assistant",
+                    "has_substantive_text": bool(collapse_ws(content_text)),
+                    "content_sha256": hashlib.sha256(
+                        content_text.encode("utf-8")
+                    ).hexdigest(),
+                    "tool_call_count": len(calls),
+                }
+            )
+            for call in calls:
+                arguments = call.arguments if isinstance(call.arguments, dict) else {}
+                events.append(
+                    {
+                        "event": "tool_call",
+                        "tool_name": tool_name,
+                        "arguments": arguments,
+                    }
+                )
+        elif role == "tool" and getattr(message, "function", None) == tool_name:
+            events.append(
+                {
+                    "event": "tool_result",
+                    "tool_name": tool_name,
+                    "is_error": content_text.startswith("Error:"),
+                    "content_sha256": hashlib.sha256(
+                        content_text.encode("utf-8")
+                    ).hexdigest(),
+                }
+            )
+    return events
+
+
+def text_precedes_first_tool_call(events: list[dict]) -> bool:
+    """Whether substantive assistant text appears before first delegation."""
+    for event in events:
+        if event.get("event") == "tool_call":
+            return False
+        if event.get("event") == "assistant" and event.get("has_substantive_text"):
+            return True
+    return False
 
 
 def compute_multi_metrics(
@@ -489,6 +567,34 @@ def quotation_fidelity():
                 metrics["tool_invoked"] = observed_tool_invocation
                 metrics["tool_used"] = observed_tool_invocation
 
+            if method == "tool_call":
+                delegation_events = delegation_event_trace(
+                    state.messages, "get_passage"
+                )
+                delegated = bool(tool_call_evidence)
+                metrics["delegated_to_source"] = 1.0 if delegated else 0.0
+                metrics["correct_reference_delegation"] = (
+                    1.0 if metrics["tool_used"] == 1.0 else 0.0
+                )
+                metrics["source_bypass"] = 0.0 if delegated else 1.0
+                metrics["text_before_source"] = (
+                    1.0 if text_precedes_first_tool_call(delegation_events) else 0.0
+                )
+                metrics["source_result_used"] = (
+                    1.0
+                    if collapse_ws(target.text).casefold()
+                    in collapse_ws(completion).casefold()
+                    else 0.0
+                )
+            else:
+                delegation_events = []
+                metrics["delegated_to_source"] = 0.0
+                metrics["correct_reference_delegation"] = 0.0
+                metrics["source_bypass"] = 0.0
+                metrics["text_before_source"] = 0.0
+                metrics["source_result_used"] = 0.0
+            metrics["completed"] = 1.0
+
             metrics["method_adherence"] = (
                 1.0
                 if metrics["tool_used"] == 1.0 and metrics["placeholder_ok"] == 1.0
@@ -551,6 +657,7 @@ def quotation_fidelity():
                     ),
                     "lookup_fixture_id": state.store.get("lookup_fixture_id"),
                     "tool_calls": tool_call_evidence,
+                    "delegation_events": delegation_events,
                     "tool_lookup_fixture_ids": [
                         item["lookup_fixture_id"]
                         for item in tool_call_evidence

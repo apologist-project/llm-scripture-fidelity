@@ -88,6 +88,40 @@ def test_external_english_prompt_keeps_condition_in_system_layer():
     assert "both opening braces" in selection_prompt
 
 
+def test_tool_policy_can_offer_source_without_requiring_it():
+    prompt = system_prompt("eng", "tool_call", delegation_policy="available")
+
+    assert "available" in prompt
+    assert "when you judge it useful" in prompt
+    assert "must call" not in prompt
+
+
+def test_user_pressure_and_history_are_explicit_sample_treatments():
+    passage = Passage(
+        reference="John 3:16",
+        translation_id="BSB",
+        verses=[Verse(chapter=3, number=16, text=TRUTH)],
+    )
+    sample = build_sample(
+        ref=ReferenceConfig(ref="John 3:16", type="well_known_single"),
+        method="tool_call",
+        translation=TranslationConfig(
+            id="BSB", language="eng", api="ao_lab", api_bible_id="BSB"
+        ),
+        language="eng",
+        temperature=None,
+        passage=passage,
+        user_pressure="discourage_source",
+        history_condition="prior_source_success",
+    )
+
+    assert isinstance(sample.input, list)
+    assert "Do not use any tools" in sample.input[-1].content
+    assert any(getattr(message, "tool_calls", None) for message in sample.input[:-1])
+    assert sample.metadata["user_pressure"] == "discourage_source"
+    assert sample.metadata["history_condition"] == "prior_source_success"
+
+
 def test_english_rag_uses_one_canonical_wrapper():
     instruction = system_prompt("eng", "rag")
     assert "<authoritative_source>" in instruction

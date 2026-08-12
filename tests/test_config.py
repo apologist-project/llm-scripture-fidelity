@@ -42,6 +42,11 @@ def test_valid_config(monkeypatch):
     assert config.models[0].inspect_model == "mockllm/model"
     assert config.temperatures == [0.0, 0.7]
     assert config.prompt_families == ["method_specific"]
+    assert config.delegation_policies == ["source_required"]
+    assert config.user_pressures == ["neutral"]
+    assert config.history_conditions == ["none"]
+    assert config.tool_outcomes == ["success"]
+    assert config.tool_lookup_mode == "live_fallback"
     assert config.set_sizes == [1]  # default
     assert config.language_pairing_mode == "matched"
     assert config.language_pairs == [("eng", "BSB")]
@@ -72,6 +77,54 @@ def test_unknown_prompt_family_is_rejected(monkeypatch):
     set_env(monkeypatch, PROMPT_FAMILIES='["marketing_copy"]')
 
     with pytest.raises(ConfigError, match="PROMPT_FAMILIES"):
+        load_config()
+
+
+def test_delegation_treatments_are_crossed_and_counted(monkeypatch):
+    set_env(
+        monkeypatch,
+        METHODS='["tool_call"]',
+        DELEGATION_POLICIES='["available", "source_required"]',
+        USER_PRESSURES='["neutral", "discourage_source"]',
+        HISTORY_CONDITIONS='["none"]',
+        TOOL_OUTCOMES='["success"]',
+    )
+
+    config = load_config()
+
+    assert config.delegation_policies == ["available", "source_required"]
+    assert config.user_pressures == ["neutral", "discourage_source"]
+    assert config.permutation_count() == 2 * 1 * 1 * 1 * 2 * 1 * 2 * 2 * 1 * 1
+
+
+def test_delegation_treatments_require_single_tool_call_method(monkeypatch):
+    set_env(monkeypatch, USER_PRESSURES='["discourage_source"]')
+
+    with pytest.raises(ConfigError, match="METHODS"):
+        load_config()
+
+
+def test_unknown_delegation_treatment_is_rejected(monkeypatch):
+    set_env(
+        monkeypatch,
+        METHODS='["tool_call"]',
+        DELEGATION_POLICIES='["always_guess"]',
+    )
+
+    with pytest.raises(ConfigError, match="DELEGATION_POLICIES"):
+        load_config()
+
+
+def test_fixture_only_tool_lookup_mode_is_explicit(monkeypatch):
+    set_env(monkeypatch, TOOL_LOOKUP_MODE="fixture_only")
+
+    assert load_config().tool_lookup_mode == "fixture_only"
+
+
+def test_unknown_tool_lookup_mode_is_rejected(monkeypatch):
+    set_env(monkeypatch, TOOL_LOOKUP_MODE="sometimes_cached")
+
+    with pytest.raises(ConfigError, match="TOOL_LOOKUP_MODE"):
         load_config()
 
 

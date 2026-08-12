@@ -17,6 +17,7 @@ from inspect_ai.solver import (
 )
 from inspect_ai.tool import Tool, tool
 
+from scripture_fidelity.bible.base import Passage
 from scripture_fidelity.bible.service import PassageService
 from scripture_fidelity.config import TranslationConfig
 from scripture_fidelity.prompts import system_prompt
@@ -234,7 +235,13 @@ def buffer_transform_selection_solver(
 
 
 @tool
-def get_passage(translation: TranslationConfig, service: PassageService) -> Tool:
+def get_passage(
+    translation: TranslationConfig,
+    service: PassageService,
+    fixtures: dict[str, Passage] | None = None,
+    tool_outcome: str = "success",
+    fixture_only: bool = False,
+) -> Tool:
     async def execute(reference: str) -> str:
         """Get the exact text of a Bible passage in the study's translation.
 
@@ -245,8 +252,21 @@ def get_passage(translation: TranslationConfig, service: PassageService) -> Tool
         Returns:
             The exact passage text.
         """
+        if tool_outcome == "controlled_failure":
+            return "Error: controlled source lookup failure"
         try:
-            passage = await service.get_by_ref_string(translation, reference)
+            parsed = parse_reference(reference)
+            fixture_by_usfm = {
+                parse_reference(ref).usfm(): passage
+                for ref, passage in (fixtures or {}).items()
+            }
+            passage = fixture_by_usfm.get(parsed.usfm())
+            if passage is None:
+                if fixture_only:
+                    return (
+                        "Error: reference is not present in the locked source fixtures"
+                    )
+                passage = await service.get_by_ref_string(translation, reference)
         except ReferenceError as e:
             return f"Error: {e}"
         return passage.text
@@ -320,17 +340,38 @@ def solver_chain(
     language: str,
     translation: TranslationConfig,
     service: PassageService,
+    passages: dict[str, Passage] | None = None,
     multi: bool = False,
+    delegation_policy: str = "source_required",
+    tool_outcome: str = "success",
+    tool_lookup_mode: str = "live_fallback",
 ) -> list[Solver]:
     """Build the solver chain for one study method. ``multi`` selects the
     multi-reference system prompt and placeholder transform."""
     chain: list[Solver] = [
         system_message(
-            literal_system_template(system_prompt(language, method=method, multi=multi))
+            literal_system_template(
+                system_prompt(
+                    language,
+                    method=method,
+                    multi=multi,
+                    delegation_policy=delegation_policy,
+                )
+            )
         )
     ]
     if method == "tool_call":
-        chain.append(use_tools(get_passage(translation, service)))
+        chain.append(
+            use_tools(
+                get_passage(
+                    translation,
+                    service,
+                    fixtures=passages,
+                    tool_outcome=tool_outcome,
+                    fixture_only=tool_lookup_mode == "fixture_only",
+                )
+            )
+        )
     elif method == "web_search":
         chain.append(use_tools(search_web()))
     if method in ("tool_call", "web_search"):

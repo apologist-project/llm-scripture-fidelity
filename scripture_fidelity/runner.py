@@ -66,6 +66,10 @@ def call_accounting(config: StudyConfig, epochs: int) -> dict[str, int]:
         * len(config.temperatures)
         * len(config.set_sizes)
         * len(config.prompt_families)
+        * len(config.delegation_policies)
+        * len(config.user_pressures)
+        * len(config.history_conditions)
+        * len(config.tool_outcomes)
         * epochs
     )
     requests_per_method = (
@@ -74,6 +78,10 @@ def call_accounting(config: StudyConfig, epochs: int) -> dict[str, int]:
         * len(config.models)
         * len(config.temperatures)
         * len(config.prompt_families)
+        * len(config.delegation_policies)
+        * len(config.user_pressures)
+        * len(config.history_conditions)
+        * len(config.tool_outcomes)
         * epochs
     )
     planned_model_turn_ceiling = requests_per_method * sum(
@@ -173,16 +181,25 @@ def build_tasks(
             request_context=request_context,
             source_document_override=config.source_document_override,
             prompt_family=prompt_family,
+            delegation_policy=delegation_policy,
+            user_pressure=user_pressure,
+            history_condition=history_condition,
+            tool_outcome=tool_outcome,
+            tool_lookup_mode=config.tool_lookup_mode,
         )
         for method, (
             language,
             translation,
-        ), temperature, set_size, prompt_family in itertools.product(
+        ), temperature, set_size, prompt_family, delegation_policy, user_pressure, history_condition, tool_outcome in itertools.product(
             config.methods,
             config.variant_pairs(),
             config.temperatures,
             config.set_sizes,
             config.prompt_families,
+            config.delegation_policies,
+            config.user_pressures,
+            config.history_conditions,
+            config.tool_outcomes,
         )
     ]
 
