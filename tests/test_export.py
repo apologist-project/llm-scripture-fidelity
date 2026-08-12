@@ -313,6 +313,36 @@ def test_trial_export_preserves_reference_annotation_recovery():
     assert row["selected_reference_annotation_recovered"] is True
 
 
+def test_cli_epoch_is_exported_as_repetition_while_api_label_is_preserved():
+    score = SimpleNamespace(value={"exact": 0.0}, answer="", metadata={})
+
+    def row(caller_request_id):
+        sample = SimpleNamespace(
+            metadata={
+                "reference": "John 3:16",
+                "fixture_id": "ao_lab:BSB:BSB:JHN.3.16",
+                "method": "tool_call",
+                "set_size": 1,
+                "repetition": 9,
+                "caller_request_id": caller_request_id,
+            },
+            scores={"quotation_fidelity": score},
+            output=SimpleNamespace(model="mockllm/model", usage=None, completion=""),
+            events=[],
+            error=None,
+            epoch=3,
+            id="sample-1",
+            retries=0,
+            total_time=0.1,
+            working_time=0.1,
+        )
+        log = SimpleNamespace(eval=SimpleNamespace(run_id="run-1", task="task-1"))
+        return _sample_trial_rows(log, sample, "mockllm/model")[0]
+
+    assert row(None)["repetition"] == 3
+    assert row("api-request-1")["repetition"] == 9
+
+
 def test_multi_reference_rows_share_request_id_and_regroup(tmp_path):
     from scripture_fidelity.report.data import rows_from_export
 

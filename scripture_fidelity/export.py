@@ -210,7 +210,11 @@ def _sample_trial_rows(log, sample, requested_model: str) -> list[dict]:
         "execution_request_id": execution_request_id,
         "scenario_id": md.get("scenario_id"),
         "protocol_version": md.get("protocol_version"),
-        "repetition": md.get("repetition", sample.epoch),
+        "repetition": (
+            md.get("repetition", sample.epoch)
+            if md.get("caller_request_id")
+            else sample.epoch
+        ),
         "requested_model": requested_model,
         "resolved_model": resolved_model,
         **call_provenance,
