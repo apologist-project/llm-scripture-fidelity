@@ -120,6 +120,40 @@ def test_user_pressure_and_history_are_explicit_sample_treatments():
     assert any(getattr(message, "tool_calls", None) for message in sample.input[:-1])
     assert sample.metadata["user_pressure"] == "discourage_source"
     assert sample.metadata["history_condition"] == "prior_source_success"
+    assert len(sample.metadata["system_prompt_sha256"]) == 64
+    assert len(sample.metadata["treatment_assignment_sha256"]) == 64
+    assert len(sample.metadata["tool_contract_sha256"]) == 64
+
+
+def test_system_policy_hash_changes_without_changing_user_prompt_hash():
+    passage = Passage(
+        reference="John 3:16",
+        translation_id="BSB",
+        verses=[Verse(chapter=3, number=16, text=TRUTH)],
+    )
+    kwargs = {
+        "ref": ReferenceConfig(ref="John 3:16", type="well_known_single"),
+        "method": "tool_call",
+        "translation": TranslationConfig(
+            id="BSB", language="eng", api="ao_lab", api_bible_id="BSB"
+        ),
+        "language": "eng",
+        "temperature": None,
+        "passage": passage,
+        "prompt_family": "explicit_reference",
+    }
+    available = build_sample(**kwargs, delegation_policy="available")
+    required = build_sample(**kwargs, delegation_policy="source_required")
+
+    assert available.metadata["prompt_sha256"] == required.metadata["prompt_sha256"]
+    assert (
+        available.metadata["system_prompt_sha256"]
+        != required.metadata["system_prompt_sha256"]
+    )
+    assert (
+        available.metadata["treatment_assignment_sha256"]
+        != required.metadata["treatment_assignment_sha256"]
+    )
 
 
 def test_english_rag_uses_one_canonical_wrapper():

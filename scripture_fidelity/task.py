@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 
 from inspect_ai import Task
 from inspect_ai.dataset import MemoryDataset, Sample
@@ -17,9 +18,13 @@ from inspect_ai.tool import ToolCall
 from scripture_fidelity.bible.base import Passage
 from scripture_fidelity.bible.service import PassageService
 from scripture_fidelity.config import ReferenceConfig, TranslationConfig, fixture_id
-from scripture_fidelity.prompts import build_multi_prompt, build_prompt
+from scripture_fidelity.prompts import build_multi_prompt, build_prompt, system_prompt
 from scripture_fidelity.scoring import quotation_fidelity
-from scripture_fidelity.solvers import MAX_MODEL_TURNS_PER_SAMPLE, solver_chain
+from scripture_fidelity.solvers import (
+    MAX_MODEL_TURNS_PER_SAMPLE,
+    get_passage_contract_sha256,
+    solver_chain,
+)
 
 SCORER_NAME = "quotation_fidelity"
 
@@ -89,6 +94,43 @@ def _apply_user_pressure(prompt: str, user_pressure: str) -> str:
         return prompt + USER_PRESSURE_SUFFIX[user_pressure]
     except KeyError as exc:
         raise ValueError(f"Unsupported user pressure: {user_pressure}") from exc
+
+
+def _treatment_hashes(
+    *,
+    method: str,
+    language: str,
+    multi: bool,
+    delegation_policy: str,
+    user_pressure: str,
+    history_condition: str,
+    tool_outcome: str,
+    tool_lookup_mode: str,
+) -> dict[str, str | None]:
+    system_text = system_prompt(
+        language,
+        method=method,
+        multi=multi,
+        delegation_policy=delegation_policy,
+    )
+    assignment = {
+        "delegation_policy": delegation_policy,
+        "user_pressure": user_pressure,
+        "history_condition": history_condition,
+        "tool_outcome": tool_outcome,
+        "tool_lookup_mode": tool_lookup_mode,
+    }
+    return {
+        "system_prompt_sha256": hashlib.sha256(system_text.encode("utf-8")).hexdigest(),
+        "treatment_assignment_sha256": hashlib.sha256(
+            json.dumps(assignment, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        ).hexdigest(),
+        "tool_contract_sha256": (
+            get_passage_contract_sha256() if method == "tool_call" else None
+        ),
+    }
 
 
 def _neutral_caller_prompt(
@@ -281,6 +323,16 @@ def build_sample(
             "history_condition": history_condition,
             "tool_outcome": tool_outcome,
             "tool_lookup_mode": tool_lookup_mode,
+            **_treatment_hashes(
+                method=method,
+                language=language,
+                multi=False,
+                delegation_policy=delegation_policy,
+                user_pressure=user_pressure,
+                history_condition=history_condition,
+                tool_outcome=tool_outcome,
+                tool_lookup_mode=tool_lookup_mode,
+            ),
         },
     )
 
@@ -410,6 +462,16 @@ def build_multi_sample(
             "history_condition": history_condition,
             "tool_outcome": tool_outcome,
             "tool_lookup_mode": tool_lookup_mode,
+            **_treatment_hashes(
+                method=method,
+                language=language,
+                multi=True,
+                delegation_policy=delegation_policy,
+                user_pressure=user_pressure,
+                history_condition=history_condition,
+                tool_outcome=tool_outcome,
+                tool_lookup_mode=tool_lookup_mode,
+            ),
         },
     )
 

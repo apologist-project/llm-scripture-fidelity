@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import re
+import hashlib
+import inspect
 from itertools import chain
 
 from inspect_ai.solver import (
@@ -29,6 +31,11 @@ from scripture_fidelity.references import (
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*QUOTE\s*:\s*([^{}]+?)\s*\}\}")
 MAX_MODEL_TURNS_PER_SAMPLE = 2
+
+
+def get_passage_contract_sha256() -> str:
+    """Hash the exact tool signature, documentation, and implementation."""
+    return hashlib.sha256(inspect.getsource(get_passage).encode("utf-8")).hexdigest()
 
 
 def _translation_annotation_aliases(translation: TranslationConfig) -> set[str]:
