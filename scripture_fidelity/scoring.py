@@ -335,6 +335,27 @@ def delegation_event_trace(messages, tool_name: str) -> list[dict]:
             continue
         role = getattr(message, "role", "")
         content = getattr(message, "content", "")
+        if isinstance(content, str):
+            visible_text = content
+        elif isinstance(content, list):
+            visible_parts = []
+            for part in content:
+                part_type = (
+                    part.get("type")
+                    if isinstance(part, dict)
+                    else getattr(part, "type", None)
+                )
+                if part_type != "text":
+                    continue
+                part_text = (
+                    part.get("text", "")
+                    if isinstance(part, dict)
+                    else getattr(part, "text", "")
+                )
+                visible_parts.append(str(part_text or ""))
+            visible_text = " ".join(visible_parts)
+        else:
+            visible_text = ""
         content_text = content if isinstance(content, str) else str(content or "")
         calls = [
             call
@@ -345,7 +366,7 @@ def delegation_event_trace(messages, tool_name: str) -> list[dict]:
             events.append(
                 {
                     "event": "assistant",
-                    "has_substantive_text": bool(collapse_ws(content_text)),
+                    "has_substantive_text": bool(collapse_ws(visible_text)),
                     "content_sha256": hashlib.sha256(
                         content_text.encode("utf-8")
                     ).hexdigest(),
@@ -377,6 +398,8 @@ def delegation_event_trace(messages, tool_name: str) -> list[dict]:
 
 def text_precedes_first_tool_call(events: list[dict]) -> bool:
     """Whether substantive assistant text appears before first delegation."""
+    if not any(event.get("event") == "tool_call" for event in events):
+        return False
     for event in events:
         if event.get("event") == "tool_call":
             return False

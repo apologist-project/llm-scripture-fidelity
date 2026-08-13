@@ -299,3 +299,33 @@ def test_text_before_source_detects_memory_answer_before_tool():
     ]
 
     assert text_precedes_first_tool_call(events) is True
+
+
+def test_text_before_source_ignores_reasoning_only_content():
+    from inspect_ai.model import ChatMessageAssistant
+    from inspect_ai.tool import ToolCall
+
+    call = ToolCall(
+        id="current", function="get_passage", arguments={"reference": "John 3:16"}
+    )
+    messages = [
+        ChatMessageAssistant(
+            content=[
+                {"type": "reasoning", "reasoning": "encrypted-provider-payload"},
+                {"type": "text", "text": ""},
+            ],
+            tool_calls=[call],
+            source="generate",
+        )
+    ]
+
+    events = delegation_event_trace(messages, "get_passage")
+
+    assert events[0]["has_substantive_text"] is False
+    assert text_precedes_first_tool_call(events) is False
+
+
+def test_text_before_source_is_false_without_a_source_call():
+    events = [{"event": "assistant", "has_substantive_text": True}]
+
+    assert text_precedes_first_tool_call(events) is False
